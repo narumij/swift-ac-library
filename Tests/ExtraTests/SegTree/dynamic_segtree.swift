@@ -178,14 +178,19 @@ extension DynamicSegTree {
 
   @inlinable
   public init<C>(_ v: C) where C: Collection, C.Element == S {
-    self.init(Array(v))
+    self.init(_count: v.count)
+    // f は添字の昇順に1回ずつ呼ばれるので、コピーせず先頭から順に読む
+    var it = v.makeIterator()
+    initialize { _ in it.next()! }
   }
 
   @inlinable
   public init<R>(_ range: __owned R)
   where R: RangeExpression, R: Collection, R.Element == S, S: Comparable {
     assert(range is Range<S> || range is ClosedRange<S>)
-    self.init(Array(range))
+    self.init(_count: range.count)
+    var it = range.makeIterator()
+    initialize { _ in it.next()! }
   }
 
   @inlinable
@@ -334,10 +339,11 @@ extension DynamicSegTree {
     }
     let mid = nl &+ (nr &- nl) >> 1
     let index = ptr.pointee.index
-    let middle = l <= index && index < r ? ptr.pointee.element : e()
-    let leftPart = _prodFrom(ptr.pointee.left, nl, mid, l)
-    let rightPart = _prodUntil(ptr.pointee.right, mid, nr, r)
-    return op(op(op(op(pre, leftPart), middle), rightPart), suf)
+    var acc = pre
+    if let c = ptr.pointee.left { acc = op(acc, _prodFrom(c, nl, mid, l)) }
+    if l <= index && index < r { acc = op(acc, ptr.pointee.element) }
+    if let c = ptr.pointee.right { acc = op(acc, _prodUntil(c, mid, nr, r)) }
+    return op(acc, suf)
   }
 
   @inlinable
@@ -364,7 +370,7 @@ extension DynamicSegTree {
       let mid = nl &+ (nr &- nl) >> 1
       let take = n.pointee.index >= l
       if l < mid {
-        b = op(combinedOf(n.pointee.right), b)
+        if let r = n.pointee.right { b = op(r.pointee.combined, b) }
         if take { b = op(n.pointee.element, b) }
         ptr = n.pointee.left
         nr = mid
@@ -391,7 +397,7 @@ extension DynamicSegTree {
       let mid = nl &+ (nr &- nl) >> 1
       let take = n.pointee.index < r
       if mid < r {
-        a = op(a, combinedOf(n.pointee.left))
+        if let l = n.pointee.left { a = op(a, l.pointee.combined) }
         if take { a = op(a, n.pointee.element) }
         ptr = n.pointee.right
         nl = mid
@@ -402,11 +408,6 @@ extension DynamicSegTree {
       }
     }
     return op(a, b)
-  }
-
-  @inlinable
-  func combinedOf(_ ptr: NodePtr?) -> S {
-    ptr?.pointee.combined ?? e()
   }
 
   @inlinable
@@ -430,13 +431,16 @@ extension DynamicSegTree {
   }
 
   /// 範囲 [nl, nr) の部分木に、添字 [cl, cr)（範囲内）をすべて置く
+  ///
+  /// 左部分木 → 自身 → 右部分木の順に作るので、f は添字の昇順に1回ずつ呼ばれる
   @inlinable
   mutating func _build(_ nl: Int, _ nr: Int, _ cl: Int, _ cr: Int, _ f: (Int) -> S) -> NodePtr? {
     if cl >= cr { return nil }
     let mid = nl &+ (nr &- nl) >> 1
     let index = cr > mid ? Swift.max(cl, mid) : cr &- 1
+    let left = _build(nl, mid, cl, Swift.min(cr, mid, index), f)
     let ptr = makeNode(index: index, element: f(index))
-    ptr.pointee.left = _build(nl, mid, cl, Swift.min(cr, mid, index), f)
+    ptr.pointee.left = left
     ptr.pointee.right = _build(mid, nr, Swift.max(cl, mid, index &+ 1), cr, f)
     update(ptr)
     return ptr

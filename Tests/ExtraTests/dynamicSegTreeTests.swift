@@ -74,6 +74,29 @@ final class extraDynamicSegTreeTests {
   }
 
   @Test
+  func testInitReadsValuesInOrder() throws {
+    // 入力を読みながら作れるよう、要素は添字の昇順に1回ずつ読まれる
+    for n in [1, 2, 3, 7, 16, 33, 100] {
+      var next = 0
+      let fromClosure = DynamicSegTree<ConcatOp>(n) { () -> String in
+        defer { next += 1 }
+        return "\(next),"
+      }
+      var reads = 0
+      let fromLazy = DynamicSegTree<ConcatOp>(
+        (0..<n).lazy.map { _ -> String in
+          defer { reads += 1 }
+          return "\(reads),"
+        })
+      let expected = (0..<n).map { "\($0)," }.joined()
+      #expect(next == n)
+      #expect(reads == n)
+      #expect(fromClosure.all_prod() == expected)
+      #expect(fromLazy.all_prod() == expected)
+    }
+  }
+
+  @Test
   func testRangeInitMeansValuesLikeSegTree() throws {
     // SegTree と同じく、ラベルなしの範囲は値の列
     let half = DynamicSegTree<SumOp>(0..<5)
