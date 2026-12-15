@@ -4,7 +4,8 @@
 //
 // 使い勝手はAtCoder本体のSegTreeに揃えている。
 // - SegTree と同じイニシャライザ（ラベルなしの範囲は「値の列」の意味）は添字 0..<n を扱う
-// - 0 以外から始まる広い添字範囲は init(indices:) で指定する
+// - init(n) もノードは遅延生成なので、0..<10^18 のような広い範囲もそのまま扱える
+// - 0 以外から始まる添字範囲用の init(indices:) は internal（公開は保留）
 //
 // 課題メモ
 // - 操作プロトコルは本体のSegTreeOperator/SegTreeOperationと同じ形。取り込む場合は本体の定義へ寄せる
@@ -124,8 +125,9 @@ extension DynamicSegTree {
 extension DynamicSegTree {
 
   /// 添字範囲 `indices`。全要素 e で、ノードは set したときに生成する
+  /// 公開は保留中（0以外から始まる添字範囲が要るかは未決）
   @inlinable
-  public init(indices: Range<Int>, reservingCapacity reserve: Int = 16) {
+  internal init(indices: Range<Int>, reservingCapacity reserve: Int = 16) {
     lo = indices.lowerBound
     hi = indices.upperBound
     assert(hi.subtractingReportingOverflow(lo).overflow == false)
