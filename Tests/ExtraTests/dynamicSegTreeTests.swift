@@ -266,6 +266,73 @@ final class extraDynamicSegTreeTests {
   }
 
   @Test
+  func testMaxRightMinLeftAgainstNaive() throws {
+    // 非負の和に対して「和 <= k」を判定する。疎な set と広い範囲（負の添字含む）で突き合わせる
+    var rng = LCG(state: 2024)
+    for (lo, hi) in [(0, 1), (0, 7), (-5, 11), (0, 64), (-1_000_000_000_000, 1_000_000_000_000)] {
+      for _ in 0..<5 {
+        var seg = DynamicSegTree<SumOp>(indices: lo..<hi, reservingCapacity: 1)
+        var naive: [Int: Int] = [:]
+        let span = Swift.min(hi - lo, 40)
+        let base = lo + (hi - lo > 40 ? rng.next(hi - lo - 40 + 1) : 0)
+        func sum(_ l: Int, _ r: Int) -> Int {
+          naive.filter { l <= $0.key && $0.key < r }.values.reduce(0, +)
+        }
+        // 単調な f に対する答えの定義どおりに求める
+        func naiveMaxRight(_ l: Int, _ k: Int) -> Int {
+          for p in naive.keys.sorted() where p >= l {
+            if sum(l, p + 1) > k { return p }
+          }
+          return hi
+        }
+        func naiveMinLeft(_ r: Int, _ k: Int) -> Int {
+          for p in naive.keys.sorted(by: >) where p < r {
+            if sum(p, r) > k { return p + 1 }
+          }
+          return lo
+        }
+        for _ in 0..<40 {
+          let p = base + rng.next(span)
+          let v = rng.next(10)
+          seg.set(p, v)
+          naive[p] = v
+          let k = rng.next(60)
+          for x in [lo, hi, base + rng.next(span + 1), lo + rng.next(hi - lo + 1)] {
+            #expect(seg.max_right(x, { $0 <= k }) == naiveMaxRight(x, k))
+            #expect(seg.min_left(x, { $0 <= k }) == naiveMinLeft(x, k))
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  func testMaxRightMinLeftNonCommutative() throws {
+    // 連結の長さで判定し、要素を正しい順で合成しているかを確かめる
+    let n = 20
+    var rng = LCG(state: 77)
+    var seg = DynamicSegTree<ConcatOp>(n)
+    var naive = [String](repeating: "", count: n)
+    for _ in 0..<60 {
+      let p = rng.next(n)
+      let s = String(repeating: Character(UnicodeScalar(97 + rng.next(26))!), count: rng.next(3))
+      seg.set(p, s)
+      naive[p] = s
+      let k = rng.next(12)
+      for x in 0...n {
+        var r = x
+        while r < n, naive[x...r].joined().count <= k { r += 1 }
+        #expect(seg.max_right(x, { $0.count <= k }) == r)
+        // 返した位置までの積が f を満たすこと（順序が崩れていれば中身が変わる）
+        #expect(seg.prod(x, r) == naive[x..<r].joined())
+        var l = x
+        while l > 0, naive[(l - 1)..<x].joined().count <= k { l -= 1 }
+        #expect(seg.min_left(x, { $0.count <= k }) == l)
+      }
+    }
+  }
+
+  @Test
   func testCloneIsIndependent() throws {
     var original = DynamicSegTree<SumOp>(100)
     original.set(3, 10)

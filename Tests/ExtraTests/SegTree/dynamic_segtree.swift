@@ -6,7 +6,7 @@
 // - ノード数は set された相異なる位置の数だけ
 // - ノードは |Bucket|Node|Node|... の塊に置き、塊は連結リスト。増設時に既存ノードは動かない
 // - 子へのリンクは UnsafeMutablePointer<Node>?
-// - max_right / min_left は未実装（再実装予定）
+// - max_right / min_left は経路を1回降り、後回しの部分木を stack から順に見る（O(log 幅)）
 
 public protocol SegTreeOperator {
   associatedtype S
@@ -350,11 +350,149 @@ extension DynamicSegTree {
   public func all_prod() -> S {
     root?.pointee.combined ?? e()
   }
+
+  /// 添字の昇順に [l, …) の要素を見ていき、f が偽になる最初の位置を返す（なければ hi）
+  @inlinable
+  public func max_right(_ l: Int, _ f: (S) -> Bool) -> Int {
+    assert(lo <= l && l <= hi)
+    assert(f(e()))
+    var acc = e()
+    var depth = 0
+    var ptr = root
+    var (nl, nr) = (lo, hi)
+    // l を含む経路を降りる。後回しにする（自分の要素と右部分木）ノードは stack に積む
+    while let n = ptr {
+      if l <= nl {
+        if let p = _maxRightIn(n, &acc, f) { return p }
+        break
+      }
+      let mid = nl &+ (nr &- nl) >> 1
+      if l < mid {
+        stack[depth] = n
+        depth &+= 1
+        ptr = n.pointee.left
+        nr = mid
+      } else {
+        if n.pointee.index >= l {
+          let v = op(acc, n.pointee.element)
+          if !f(v) { return n.pointee.index }
+          acc = v
+        }
+        ptr = n.pointee.right
+        nl = mid
+      }
+    }
+    while depth > 0 {
+      depth &-= 1
+      let n = stack[depth]
+      if n.pointee.index >= l {
+        let v = op(acc, n.pointee.element)
+        if !f(v) { return n.pointee.index }
+        acc = v
+      }
+      if let c = n.pointee.right, let p = _maxRightIn(c, &acc, f) { return p }
+    }
+    return hi
+  }
+
+  /// 添字の降順に […, r) の要素を見ていき、f が偽になる最初の位置 + 1 を返す（なければ lo）
+  @inlinable
+  public func min_left(_ r: Int, _ f: (S) -> Bool) -> Int {
+    assert(lo <= r && r <= hi)
+    assert(f(e()))
+    var acc = e()
+    var depth = 0
+    var ptr = root
+    var (nl, nr) = (lo, hi)
+    // r の手前を通る経路を降りる。後回しにする（自分の要素と左部分木）ノードは stack に積む
+    while let n = ptr {
+      if nr <= r {
+        if let p = _minLeftIn(n, &acc, f) { return p }
+        break
+      }
+      let mid = nl &+ (nr &- nl) >> 1
+      if mid < r {
+        stack[depth] = n
+        depth &+= 1
+        ptr = n.pointee.right
+        nl = mid
+      } else {
+        if n.pointee.index < r {
+          let v = op(n.pointee.element, acc)
+          if !f(v) { return n.pointee.index &+ 1 }
+          acc = v
+        }
+        ptr = n.pointee.left
+        nr = mid
+      }
+    }
+    while depth > 0 {
+      depth &-= 1
+      let n = stack[depth]
+      if n.pointee.index < r {
+        let v = op(n.pointee.element, acc)
+        if !f(v) { return n.pointee.index &+ 1 }
+        acc = v
+      }
+      if let c = n.pointee.left, let p = _minLeftIn(c, &acc, f) { return p }
+    }
+    return lo
+  }
 }
 
 // MARK: - 内部
 
 extension DynamicSegTree {
+
+  /// 部分木全体を acc の右に足す。f が偽になるならその位置を返す
+  @inlinable
+  func _maxRightIn(_ t: NodePtr, _ acc: inout S, _ f: (S) -> Bool) -> Int? {
+    let whole = op(acc, t.pointee.combined)
+    if f(whole) {
+      acc = whole
+      return nil
+    }
+    var ptr = t
+    while true {
+      if let c = ptr.pointee.left {
+        let v = op(acc, c.pointee.combined)
+        if !f(v) {
+          ptr = c
+          continue
+        }
+        acc = v
+      }
+      let v = op(acc, ptr.pointee.element)
+      if !f(v) { return ptr.pointee.index }
+      acc = v
+      ptr = ptr.pointee.right!
+    }
+  }
+
+  /// 部分木全体を acc の左に足す。f が偽になるならその位置 + 1 を返す
+  @inlinable
+  func _minLeftIn(_ t: NodePtr, _ acc: inout S, _ f: (S) -> Bool) -> Int? {
+    let whole = op(t.pointee.combined, acc)
+    if f(whole) {
+      acc = whole
+      return nil
+    }
+    var ptr = t
+    while true {
+      if let c = ptr.pointee.right {
+        let v = op(c.pointee.combined, acc)
+        if !f(v) {
+          ptr = c
+          continue
+        }
+        acc = v
+      }
+      let v = op(ptr.pointee.element, acc)
+      if !f(v) { return ptr.pointee.index &+ 1 }
+      acc = v
+      ptr = ptr.pointee.left!
+    }
+  }
 
   @inlinable
   func _prodFrom(_ ptr: NodePtr?, _ nl: Int, _ nr: Int, _ l: Int) -> S {
