@@ -5,9 +5,18 @@ private enum SumOp: SegTreeOperator {
   static var e: Int { 0 }
 }
 
-private enum MaxOp: SegTreeOperator {
-  static func op(_ x: Int, _ y: Int) -> Int { Swift.max(x, y) }
-  static var e: Int { .min }
+/// 非可換な演算の確認用（一次関数 a x + b の合成。op(l, r) は「l の後に r」）
+private enum AffineOp: SegTreeOperator {
+  static let m = 1_000_003
+  static func op(_ l: Affine, _ r: Affine) -> Affine {
+    Affine(a: r.a * l.a % m, b: (r.a * l.b + r.b) % m)
+  }
+  static var e: Affine { Affine(a: 1, b: 0) }
+}
+
+private struct Affine: Equatable {
+  var a: Int
+  var b: Int
 }
 
 /// 非可換な演算の確認用（文字列連結）
@@ -60,8 +69,8 @@ final class extraDynamicSegTreeTests {
     #expect(fromCollection.all_prod() == values[2...].reduce(0, +))
     #expect(fromCollection.get(0) == 4)
     #expect(fromConstant.all_prod() == 20)
-    // 完全に構築すると 2n - 1 ノード
-    #expect(fromArray.nodeCount == 2 * values.count - 1)
+    // 1位置に1ノード
+    #expect(fromArray.nodeCount == values.count)
   }
 
   @Test
@@ -83,8 +92,7 @@ final class extraDynamicSegTreeTests {
     #expect(seg.all_prod() == 3)
     seg.set(2, 1)
     #expect(seg.prod(2, 4) == 1)
-    #expect(seg.max_right(0) { $0 > 2 } == 2)
-    #expect(seg.min_left(4) { $0 > 2 } == 3)
+    #expect(seg.prod(0, 2) == 3)
   }
 
   @Test
@@ -92,8 +100,10 @@ final class extraDynamicSegTreeTests {
     let seg = DynamicSegTree<SumOp>(0)
     #expect(seg.prod(0, 0) == 0)
     #expect(seg.all_prod() == 0)
-    #expect(seg.max_right(0) { _ in true } == 0)
-    #expect(seg.min_left(0) { _ in true } == 0)
+    let untouched = DynamicSegTree<SumOp>(10)
+    #expect(untouched.prod(0, 10) == 0)
+    #expect(untouched.get(5) == 0)
+    #expect(untouched.nodeCount == 0)
   }
 
   @Test
@@ -114,8 +124,8 @@ final class extraDynamicSegTreeTests {
     #expect(seg.prod(-1, 1) == 12)
     #expect(seg.prod(lo + 1, hi - 1) == 12)
     #expect(seg.prod(lo, 0) == 9)
-    // 1点あたり高々 log2(2e18) ≒ 61 ノード
-    #expect(seg.nodeCount <= 1 + 4 * 62)
+    // set した相異なる位置の数だけ
+    #expect(seg.nodeCount == 4)
   }
 
   @Test
@@ -154,56 +164,82 @@ final class extraDynamicSegTreeTests {
   }
 
   @Test
-  func testMaxRightMinLeftAgainstNaive() throws {
-    var rng = LCG(state: 7)
-    for n in [1, 2, 5, 8, 13, 32] {
-      var seg = DynamicSegTree<MaxOp>(n)
-      var naive = [Int](repeating: .min, count: n)
-      // 一部だけ値を入れ、未生成ノードを残す
-      for _ in 0..<(n / 2 + 1) {
-        let p = rng.next(n)
-        let x = rng.next(50)
-        seg.set(p, x)
-        naive[p] = x
-      }
-
-      for threshold in [-1, 0, 10, 25, 49, 100] {
-        let f: (Int) -> Bool = { $0 <= threshold }
-        for l in 0...n {
-          var r = l
-          var acc = Int.min
-          while r < n, f(Swift.max(acc, naive[r])) {
-            acc = Swift.max(acc, naive[r])
-            r += 1
-          }
-          #expect(seg.max_right(l, f) == r)
+  func testNonCommutativeRandomAgainstNaive() throws {
+    // 降りる途中でノードの中身を入れ替えるので、順序が保たれるかを非可換な演算で確かめる
+    var rng = LCG(state: 12345)
+    let ranges = [
+      0..<1, 0..<2, 0..<7, -5..<11, 0..<64, -1000..<1000,
+      -1_000_000_000_000..<1_000_000_000_000,
+    ]
+    for range in ranges {
+      for _ in 0..<10 {
+        let (lo, hi) = (range.lowerBound, range.upperBound)
+        var seg = DynamicSegTree<AffineOp>(indices: range, reservingCapacity: 1)
+        var naive: [Int: Affine] = [:]
+        // 位置は狭い候補から選び、同じ位置への上書きも起こす
+        let span = Swift.min(hi - lo, 40)
+        let base = lo + (hi - lo > 40 ? rng.next(hi - lo - 40 + 1) : 0)
+        func naiveProd(_ l: Int, _ r: Int) -> Affine {
+          naive.keys.sorted().filter { l <= $0 && $0 < r }
+            .reduce(AffineOp.e) { AffineOp.op($0, naive[$1]!) }
         }
-        for r in 0...n {
-          var l = r
-          var acc = Int.min
-          while l > 0, f(Swift.max(acc, naive[l - 1])) {
-            acc = Swift.max(acc, naive[l - 1])
-            l -= 1
+        for _ in 0..<60 {
+          let p = base + rng.next(span)
+          let v = Affine(a: 1 + rng.next(AffineOp.m - 1), b: rng.next(AffineOp.m))
+          seg.set(p, v)
+          naive[p] = v
+          let l = base + rng.next(span + 1)
+          let r = l + rng.next(Swift.min(hi, base + span) - l + 1)
+          #expect(seg.prod(l, r) == naiveProd(l, r))
+          let wl = lo + rng.next(hi - lo + 1)
+          let wr = wl + rng.next(hi - wl + 1)
+          #expect(seg.prod(wl, wr) == naiveProd(wl, wr))
+          #expect(seg.all_prod() == naiveProd(lo, hi))
+          let q = base + rng.next(span)
+          #expect(seg.get(q) == naive[q] ?? AffineOp.e)
+        }
+        #expect(seg.nodeCount == naive.count)
+      }
+    }
+  }
+
+  @Test
+  func testNonCommutativeExhaustive() throws {
+    // 小さい範囲で、ランダム順に全位置を set しながら全区間を確かめる
+    var rng = LCG(state: 99)
+    for n in 1...16 {
+      var seg = DynamicSegTree<AffineOp>(n)
+      var naive = [Affine](repeating: AffineOp.e, count: n)
+      var order = Array(0..<n)
+      for i in stride(from: n - 1, to: 0, by: -1) { order.swapAt(i, rng.next(i + 1)) }
+      for p in order {
+        let v = Affine(a: 1 + rng.next(AffineOp.m - 1), b: rng.next(AffineOp.m))
+        seg.set(p, v)
+        naive[p] = v
+        for l in 0...n {
+          for r in l...n {
+            #expect(seg.prod(l, r) == naive[l..<r].reduce(AffineOp.e, AffineOp.op))
           }
-          #expect(seg.min_left(r, f) == l)
         }
       }
     }
   }
 
   @Test
-  func testMaxRightOnSparseHugeRange() throws {
-    var seg = DynamicSegTree<SumOp>(indices: 0..<1_000_000_000_000)
-    seg.set(10, 3)
-    seg.set(500_000_000_000, 5)
-    seg.set(999_999_999_999, 7)
-
-    #expect(seg.max_right(0) { $0 < 3 } == 10)
-    #expect(seg.max_right(0) { $0 < 8 } == 500_000_000_000)
-    #expect(seg.max_right(11) { $0 < 12 } == 999_999_999_999)
-    #expect(seg.max_right(11) { $0 < 13 } == 1_000_000_000_000)
-    #expect(seg.min_left(1_000_000_000_000) { $0 < 7 } == 1_000_000_000_000)
-    #expect(seg.min_left(1_000_000_000_000) { $0 < 12 } == 500_000_000_001)
+  func testNonCommutativeInitFromValues() throws {
+    var rng = LCG(state: 7)
+    for n in [1, 2, 3, 5, 8, 13, 31, 64] {
+      let values = (0..<n).map { _ in Affine(a: 1 + rng.next(AffineOp.m - 1), b: rng.next(AffineOp.m)) }
+      let seg = DynamicSegTree<AffineOp>(values)
+      for l in 0...n {
+        for r in l...n {
+          #expect(seg.prod(l, r) == values[l..<r].reduce(AffineOp.e, AffineOp.op))
+        }
+      }
+      for i in 0..<n {
+        #expect(seg.get(i) == values[i])
+      }
+    }
   }
 
   @Test
@@ -228,7 +264,7 @@ final class extraDynamicSegTreeTests {
     for i in 0..<1024 {
       seg.set(i, i)
     }
-    #expect(seg.nodeCount == 2047)
+    #expect(seg.nodeCount == 1024)
     #expect(seg.all_prod() == 1023 * 1024 / 2)
     #expect(seg.prod(100, 200) == (100..<200).reduce(0, +))
   }

@@ -1,17 +1,12 @@
-// 試作: 動的セグメント木（Dynamic Segment Tree）
-// 添字範囲 [lo, hi) を広く取り、触れた位置のノードだけを生成する。
-// 未生成の部分木はすべて e とみなす。
-//
-// 使い勝手はAtCoder本体のSegTreeに揃えている。
-// - SegTree と同じイニシャライザ（ラベルなしの範囲は「値の列」の意味）は添字 0..<n を扱う
-// - init(n) もノードは遅延生成なので、0..<10^18 のような広い範囲もそのまま扱える
-// - 0 以外から始まる添字範囲用の init(indices:) は internal（公開は保留）
-//
-// 課題メモ
-// - 操作プロトコルは本体のSegTreeOperator/SegTreeOperationと同じ形。取り込む場合は本体の定義へ寄せる
-// - 再帰実装。深さは log2(hi - lo) 程度（Int範囲いっぱいでも64段）
-// - hi - lo が Int に収まらない範囲（Int.min..<Int.max 等）は扱わない
-// - get は SegTree の O(1) と異なり O(log n)
+// 試作: 動的セグメント木（コピペ用）
+// 木の形は seg_lib (MIT OR Apache-2.0) の DynamicSegmentTree を参考にした
+//   https://docs.rs/seg_lib/latest/src/seg_lib/dynamic.rs.html
+// - 各ノードは (index, element) を1組と、部分木全体の積 combined を持つ
+// - 区間の半分割りはセグ木と同じ。加えて「左部分木の添字 < 自分の添字 < 右部分木の添字」を保つ
+// - ノード数は set された相異なる位置の数だけ
+// - ノードは |Bucket|Node|Node|... の塊に置き、塊は連結リスト。増設時に既存ノードは動かない
+// - 子へのリンクは UnsafeMutablePointer<Node>?
+// - max_right / min_left は未実装（再実装予定）
 
 public protocol SegTreeOperator {
   associatedtype S
@@ -30,8 +25,6 @@ extension SegTreeOperation {
   public static func op(_ x: S, _ y: S) -> S { (self.op as (S, S) -> S)(x, y) }
 }
 
-// MARK: -
-
 @frozen
 public struct DynamicSegTree<_S_op_e_>: ~Copyable
 where _S_op_e_: SegTreeOperator {
@@ -39,24 +32,115 @@ where _S_op_e_: SegTreeOperator {
   public typealias O = _S_op_e_
   public typealias S = O.S
 
-  /// 子ノードがないことを表す番号
-  @usableFromInline static var null: Int { -1 }
+  @usableFromInline typealias NodePtr = UnsafeMutablePointer<Node>
+  @usableFromInline typealias BucketPtr = UnsafeMutablePointer<Bucket>
+
+  @frozen
+  @usableFromInline
+  struct Node {
+    @usableFromInline var left: NodePtr?
+    @usableFromInline var right: NodePtr?
+    @usableFromInline var index: Int
+    @usableFromInline var element: S
+    @usableFromInline var combined: S
+
+    @inlinable
+    init(index: Int, element: S) {
+      self.left = nil
+      self.right = nil
+      self.index = index
+      self.element = element
+      self.combined = element
+    }
+  }
+
+  /// 塊の先頭に置くヘッダ。直後（アライメント調整後）にノードが capacity 個並ぶ
+  @frozen
+  @usableFromInline
+  struct Bucket {
+    @usableFromInline var next: BucketPtr?
+    @usableFromInline let capacity: Int
+    @usableFromInline var count: Int
+
+    @inlinable
+    init(capacity: Int) {
+      self.next = nil
+      self.capacity = capacity
+      self.count = 0
+    }
+  }
+
+  @usableFromInline static var stackCapacity: Int { 66 }
 
   @usableFromInline let lo: Int
   @usableFromInline let hi: Int
 
-  // ノードプール（SoA）。0番が根
-  @usableFromInline var left: UnsafeMutablePointer<Int>
-  @usableFromInline var right: UnsafeMutablePointer<Int>
-  @usableFromInline var value: UnsafeMutablePointer<S>
+  @usableFromInline var root: NodePtr?
+  @usableFromInline var head: BucketPtr?
+  @usableFromInline var tail: BucketPtr?
   @usableFromInline var count: Int
-  @usableFromInline var capacity: Int
+  @usableFromInline let stack: UnsafeMutablePointer<NodePtr>
 
   deinit {
-    left.deallocate()
-    right.deallocate()
-    value.deinitialize(count: count)
-    value.deallocate()
+    var b = head
+    while let h = b {
+      b = h.pointee.next
+      Self.destroyBucket(h)
+    }
+    stack.deallocate()
+  }
+}
+
+// MARK: - バケット
+
+extension DynamicSegTree {
+
+  @inlinable
+  static var nodeOffset: Int {
+    let a = MemoryLayout<Node>.alignment
+    return (MemoryLayout<Bucket>.stride &+ a &- 1) & ~(a &- 1)
+  }
+
+  @inlinable
+  static func nodes(of b: BucketPtr) -> NodePtr {
+    UnsafeMutableRawPointer(b).advanced(by: nodeOffset).assumingMemoryBound(to: Node.self)
+  }
+
+  @inlinable
+  static func createBucket(capacity: Int) -> BucketPtr {
+    let bytes = nodeOffset &+ MemoryLayout<Node>.stride &* capacity
+    let alignment = Swift.max(MemoryLayout<Bucket>.alignment, MemoryLayout<Node>.alignment)
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: alignment)
+    let b = raw.bindMemory(to: Bucket.self, capacity: 1)
+    b.initialize(to: Bucket(capacity: capacity))
+    return b
+  }
+
+  @inlinable
+  static func destroyBucket(_ b: BucketPtr) {
+    nodes(of: b).deinitialize(count: b.pointee.count)
+    b.deinitialize(count: 1)
+    UnsafeMutableRawPointer(b).deallocate()
+  }
+
+  /// 塊 b の空きに1ノード置く（空きがあること）
+  @inlinable
+  static func place(_ b: BucketPtr, index: Int, element: S) -> NodePtr {
+    let p = nodes(of: b) + b.pointee.count
+    p.initialize(to: Node(index: index, element: element))
+    b.pointee.count &+= 1
+    return p
+  }
+
+  @inlinable
+  mutating func makeNode(index: Int, element: S) -> NodePtr {
+    if tail == nil || tail!.pointee.count == tail!.pointee.capacity {
+      let b = Self.createBucket(capacity: Swift.max(16, count))
+      if let t = tail { t.pointee.next = b } else { head = b }
+      tail = b
+    }
+    count &+= 1
+    return Self.place(tail!, index: index, element: element)
   }
 }
 
@@ -78,14 +162,12 @@ extension DynamicSegTree {
     self.init(0)
   }
 
-  /// 添字 `0..<n`。全要素 e
   @inlinable
   public init(_ n: Int) {
     assert(n >= 0)
     self.init(indices: 0..<n)
   }
 
-  /// 添字 `0..<v.count`。`v` で初期化
   @inlinable
   public init(_ v: [S]) {
     self.init(_count: v.count)
@@ -99,7 +181,6 @@ extension DynamicSegTree {
     self.init(Array(v))
   }
 
-  /// SegTreeと同じく、範囲を「値の列」として扱う
   @inlinable
   public init<R>(_ range: __owned R)
   where R: RangeExpression, R: Collection, R.Element == S, S: Comparable {
@@ -124,26 +205,24 @@ extension DynamicSegTree {
 
 extension DynamicSegTree {
 
-  /// 添字範囲 `indices`。全要素 e で、ノードは set したときに生成する
-  /// 公開は保留中（0以外から始まる添字範囲が要るかは未決）
+  /// 添字範囲 `indices`。全要素 e。公開は保留中
   @inlinable
-  internal init(indices: Range<Int>, reservingCapacity reserve: Int = 16) {
+  internal init(indices: Range<Int>, reservingCapacity reserve: Int = 0) {
     lo = indices.lowerBound
     hi = indices.upperBound
     assert(hi.subtractingReportingOverflow(lo).overflow == false)
-    capacity = Swift.max(1, reserve)
+    root = nil
     count = 0
-    left = .allocate(capacity: capacity)
-    right = .allocate(capacity: capacity)
-    value = .allocate(capacity: capacity)
-    _ = makeNode()
+    // Swift 6.1 は init 内で mutating メソッドを呼べないため static 関数のみ使う
+    let b: BucketPtr? = reserve > 0 ? Self.createBucket(capacity: reserve) : nil
+    head = b
+    tail = b
+    stack = .allocate(capacity: Self.stackCapacity)
   }
 
-  /// 扱う添字範囲
   @inlinable
   public var indices: Range<Int> { lo..<hi }
 
-  /// 生成済みノード数
   @inlinable
   public var nodeCount: Int { count }
 }
@@ -155,55 +234,115 @@ extension DynamicSegTree {
   @inlinable
   public mutating func set(_ p: Int, _ x: S) {
     assert(lo <= p && p < hi)
-    _set(0, lo, hi, p, x)
+    guard var ptr = root else {
+      root = makeNode(index: p, element: x)
+      return
+    }
+    var i = p
+    var x = x
+    var depth = 0
+    var (nl, nr) = (lo, hi)
+    while true {
+      stack[depth] = ptr
+      depth &+= 1
+      if ptr.pointee.index == i {
+        ptr.pointee.element = x
+        break
+      }
+      let mid = nl &+ (nr &- nl) >> 1
+      if i < mid {
+        if i > ptr.pointee.index {
+          swap(&i, &ptr.pointee.index)
+          swap(&x, &ptr.pointee.element)
+        }
+        if let c = ptr.pointee.left {
+          ptr = c
+          nr = mid
+        } else {
+          let n = makeNode(index: i, element: x)
+          ptr.pointee.left = n
+          break
+        }
+      } else {
+        if i < ptr.pointee.index {
+          swap(&i, &ptr.pointee.index)
+          swap(&x, &ptr.pointee.element)
+        }
+        if let c = ptr.pointee.right {
+          ptr = c
+          nl = mid
+        } else {
+          let n = makeNode(index: i, element: x)
+          ptr.pointee.right = n
+          break
+        }
+      }
+    }
+    while depth > 0 {
+      depth &-= 1
+      update(stack[depth])
+    }
   }
 
-  /// O(log n)
   @inlinable
   public func get(_ p: Int) -> S {
     assert(lo <= p && p < hi)
-    var node = 0
+    var ptr = root
     var (nl, nr) = (lo, hi)
-    while nr &- nl > 1 {
+    while let n = ptr {
+      if n.pointee.index == p { return n.pointee.element }
       let mid = nl &+ (nr &- nl) >> 1
       if p < mid {
-        node = left[node]
+        ptr = n.pointee.left
         nr = mid
       } else {
-        node = right[node]
+        ptr = n.pointee.right
         nl = mid
       }
-      if node == Self.null { return e() }
     }
-    return value[node]
+    return e()
   }
 
   @inlinable
   public func prod(_ l: Int, _ r: Int) -> S {
     assert(lo <= l && l <= r && r <= hi)
-    if l == r { return e() }
-    return _prod(0, lo, hi, l, r)
+    guard l < r, var ptr = root else { return e() }
+    var pre = e()
+    var suf = e()
+    var (nl, nr) = (lo, hi)
+    while true {
+      if l <= nl && nr <= r {
+        return op(op(pre, ptr.pointee.combined), suf)
+      }
+      let index = ptr.pointee.index
+      let inside = l <= index && index < r
+      let mid = nl &+ (nr &- nl) >> 1
+      let next: NodePtr?
+      if r <= mid {
+        if inside { suf = op(ptr.pointee.element, suf) }
+        next = ptr.pointee.left
+        nr = mid
+      } else if mid <= l {
+        if inside { pre = op(pre, ptr.pointee.element) }
+        next = ptr.pointee.right
+        nl = mid
+      } else {
+        break
+      }
+      guard let n = next else { return op(pre, suf) }
+      ptr = n
+    }
+    let mid = nl &+ (nr &- nl) >> 1
+    let index = ptr.pointee.index
+    let middle = l <= index && index < r ? ptr.pointee.element : e()
+    let leftPart = _prodFrom(ptr.pointee.left, nl, mid, l)
+    let rightPart = _prodUntil(ptr.pointee.right, mid, nr, r)
+    return op(op(op(op(pre, leftPart), middle), rightPart), suf)
   }
 
   @inlinable
-  public func all_prod() -> S { value[0] }
-
-  @inlinable
-  public func max_right(_ l: Int, _ f: (S) -> Bool) -> Int {
-    assert(lo <= l && l <= hi)
-    assert(f(e()))
-    if l == hi { return hi }
-    var sm = e()
-    return _max_right(0, lo, hi, l, f, &sm) ?? hi
-  }
-
-  @inlinable
-  public func min_left(_ r: Int, _ f: (S) -> Bool) -> Int {
-    assert(lo <= r && r <= hi)
-    assert(f(e()))
-    if r == lo { return lo }
-    var sm = e()
-    return _min_left(0, lo, hi, r, f, &sm) ?? lo
+  public func all_prod() -> S {
+    root?.pointee.combined ?? e()
   }
 }
 
@@ -211,140 +350,96 @@ extension DynamicSegTree {
 
 extension DynamicSegTree {
 
-  /// 添字 `0..<count` の木を、ノードを必要分だけ確保して用意する（根のみ生成済み）
+  @inlinable
+  func _prodFrom(_ ptr: NodePtr?, _ nl: Int, _ nr: Int, _ l: Int) -> S {
+    var a = e()
+    var b = e()
+    var ptr = ptr
+    var (nl, nr) = (nl, nr)
+    while let n = ptr {
+      if l <= nl {
+        a = op(a, n.pointee.combined)
+        break
+      }
+      let mid = nl &+ (nr &- nl) >> 1
+      let take = n.pointee.index >= l
+      if l < mid {
+        b = op(combinedOf(n.pointee.right), b)
+        if take { b = op(n.pointee.element, b) }
+        ptr = n.pointee.left
+        nr = mid
+      } else {
+        if take { a = op(a, n.pointee.element) }
+        ptr = n.pointee.right
+        nl = mid
+      }
+    }
+    return op(a, b)
+  }
+
+  @inlinable
+  func _prodUntil(_ ptr: NodePtr?, _ nl: Int, _ nr: Int, _ r: Int) -> S {
+    var a = e()
+    var b = e()
+    var ptr = ptr
+    var (nl, nr) = (nl, nr)
+    while let n = ptr {
+      if nr <= r {
+        b = op(n.pointee.combined, b)
+        break
+      }
+      let mid = nl &+ (nr &- nl) >> 1
+      let take = n.pointee.index < r
+      if mid < r {
+        a = op(a, combinedOf(n.pointee.left))
+        if take { a = op(a, n.pointee.element) }
+        ptr = n.pointee.right
+        nl = mid
+      } else {
+        if take { b = op(n.pointee.element, b) }
+        ptr = n.pointee.left
+        nr = mid
+      }
+    }
+    return op(a, b)
+  }
+
+  @inlinable
+  func combinedOf(_ ptr: NodePtr?) -> S {
+    ptr?.pointee.combined ?? e()
+  }
+
+  @inlinable
+  func update(_ ptr: NodePtr) {
+    var c = ptr.pointee.element
+    if let l = ptr.pointee.left { c = op(l.pointee.combined, c) }
+    if let r = ptr.pointee.right { c = op(c, r.pointee.combined) }
+    ptr.pointee.combined = c
+  }
+
   @inlinable
   internal init(_count count: Int) {
     assert(count >= 0)
-    // 完全に構築したときのノード数は 2 * count - 1
-    self.init(indices: 0..<count, reservingCapacity: 2 &* count)
+    self.init(indices: 0..<count, reservingCapacity: count)
   }
 
-  /// 添字範囲全体を f で初期化する。init(_count:) 直後に呼ぶ
   @inlinable
   mutating func initialize(_ f: (Int) -> S) {
     if lo == hi { return }
-    _build(0, lo, hi, f)
+    root = _build(lo, hi, lo, hi, f)
   }
 
+  /// 範囲 [nl, nr) の部分木に、添字 [cl, cr)（範囲内）をすべて置く
   @inlinable
-  mutating func _build(_ node: Int, _ nl: Int, _ nr: Int, _ f: (Int) -> S) {
-    if nr &- nl == 1 {
-      value[node] = f(nl)
-      return
-    }
+  mutating func _build(_ nl: Int, _ nr: Int, _ cl: Int, _ cr: Int, _ f: (Int) -> S) -> NodePtr? {
+    if cl >= cr { return nil }
     let mid = nl &+ (nr &- nl) >> 1
-    let l = makeNode()
-    left[node] = l
-    _build(l, nl, mid, f)
-    let r = makeNode()
-    right[node] = r
-    _build(r, mid, nr, f)
-    value[node] = op(value[l], value[r])
-  }
-
-  @inlinable
-  mutating func makeNode() -> Int {
-    if count == capacity { grow() }
-    let id = count
-    (left + id).initialize(to: Self.null)
-    (right + id).initialize(to: Self.null)
-    (value + id).initialize(to: e())
-    count &+= 1
-    return id
-  }
-
-  @inlinable
-  mutating func grow() {
-    let newCapacity = capacity &* 2
-    let l = UnsafeMutablePointer<Int>.allocate(capacity: newCapacity)
-    let r = UnsafeMutablePointer<Int>.allocate(capacity: newCapacity)
-    let v = UnsafeMutablePointer<S>.allocate(capacity: newCapacity)
-    l.moveInitialize(from: left, count: count)
-    r.moveInitialize(from: right, count: count)
-    v.moveInitialize(from: value, count: count)
-    left.deallocate()
-    right.deallocate()
-    value.deallocate()
-    (left, right, value, capacity) = (l, r, v, newCapacity)
-  }
-
-  @inlinable
-  func valueOf(_ node: Int) -> S {
-    node == Self.null ? e() : value[node]
-  }
-
-  @inlinable
-  mutating func _set(_ node: Int, _ nl: Int, _ nr: Int, _ p: Int, _ x: S) {
-    if nr &- nl == 1 {
-      value[node] = x
-      return
-    }
-    let mid = nl &+ (nr &- nl) >> 1
-    if p < mid {
-      if left[node] == Self.null {
-        let c = makeNode()
-        left[node] = c
-      }
-      _set(left[node], nl, mid, p, x)
-    } else {
-      if right[node] == Self.null {
-        let c = makeNode()
-        right[node] = c
-      }
-      _set(right[node], mid, nr, p, x)
-    }
-    value[node] = op(valueOf(left[node]), valueOf(right[node]))
-  }
-
-  @inlinable
-  func _prod(_ node: Int, _ nl: Int, _ nr: Int, _ l: Int, _ r: Int) -> S {
-    if node == Self.null || r <= nl || nr <= l { return e() }
-    if l <= nl && nr <= r { return value[node] }
-    let mid = nl &+ (nr &- nl) >> 1
-    return op(
-      _prod(left[node], nl, mid, l, r),
-      _prod(right[node], mid, nr, l, r))
-  }
-
-  /// 失敗位置を返す。区間内で失敗しなければnil（smは更新済み）
-  @inlinable
-  func _max_right(
-    _ node: Int, _ nl: Int, _ nr: Int, _ l: Int,
-    _ f: (S) -> Bool, _ sm: inout S
-  ) -> Int? {
-    // 未生成ノードは e なので sm は変わらず、f(sm) は真のまま
-    if node == Self.null || nr <= l { return nil }
-    if l <= nl {
-      let t = op(sm, value[node])
-      if f(t) {
-        sm = t
-        return nil
-      }
-      if nr &- nl == 1 { return nl }
-    }
-    let mid = nl &+ (nr &- nl) >> 1
-    if let x = _max_right(left[node], nl, mid, l, f, &sm) { return x }
-    return _max_right(right[node], mid, nr, l, f, &sm)
-  }
-
-  /// 失敗位置の右端を返す。区間内で失敗しなければnil（smは更新済み）
-  @inlinable
-  func _min_left(
-    _ node: Int, _ nl: Int, _ nr: Int, _ r: Int,
-    _ f: (S) -> Bool, _ sm: inout S
-  ) -> Int? {
-    if node == Self.null || r <= nl { return nil }
-    if nr <= r {
-      let t = op(value[node], sm)
-      if f(t) {
-        sm = t
-        return nil
-      }
-      if nr &- nl == 1 { return nr }
-    }
-    let mid = nl &+ (nr &- nl) >> 1
-    if let x = _min_left(right[node], mid, nr, r, f, &sm) { return x }
-    return _min_left(left[node], nl, mid, r, f, &sm)
+    let index = cr > mid ? Swift.max(cl, mid) : cr &- 1
+    let ptr = makeNode(index: index, element: f(index))
+    ptr.pointee.left = _build(nl, mid, cl, Swift.min(cr, mid, index), f)
+    ptr.pointee.right = _build(mid, nr, Swift.max(cl, mid, index &+ 1), cr, f)
+    update(ptr)
+    return ptr
   }
 }
 
@@ -352,18 +447,32 @@ extension DynamicSegTree {
 
 extension DynamicSegTree {
 
+  /// src の部分木を塊 b に写し、写した根を返す
+  @inlinable
+  static func copyTree(_ src: NodePtr, into b: BucketPtr) -> NodePtr {
+    let dst = place(b, index: src.pointee.index, element: src.pointee.element)
+    dst.pointee.combined = src.pointee.combined
+    if let l = src.pointee.left { dst.pointee.left = copyTree(l, into: b) }
+    if let r = src.pointee.right { dst.pointee.right = copyTree(r, into: b) }
+    return dst
+  }
+
   @inlinable
   internal init(other: borrowing Self) {
     lo = other.lo
     hi = other.hi
     count = other.count
-    capacity = other.capacity
-    left = .allocate(capacity: capacity)
-    right = .allocate(capacity: capacity)
-    value = .allocate(capacity: capacity)
-    left.initialize(from: other.left, count: count)
-    right.initialize(from: other.right, count: count)
-    value.initialize(from: other.value, count: count)
+    stack = .allocate(capacity: Self.stackCapacity)
+    if let r = other.root {
+      let b = Self.createBucket(capacity: other.count)
+      root = Self.copyTree(r, into: b)
+      head = b
+      tail = b
+    } else {
+      root = nil
+      head = nil
+      tail = nil
+    }
   }
 
   @inlinable
