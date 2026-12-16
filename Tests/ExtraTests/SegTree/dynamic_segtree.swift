@@ -37,7 +37,7 @@ where _S_op_e_: SegTreeOperator {
 
   @frozen
   @usableFromInline
-  struct Node {
+  struct Node: ~Copyable {
     @usableFromInline var left: NodePtr?
     @usableFromInline var right: NodePtr?
     @usableFromInline var index: Int
@@ -57,7 +57,7 @@ where _S_op_e_: SegTreeOperator {
   /// 塊の先頭に置くヘッダ。直後（アライメント調整後）にノードが capacity 個並ぶ
   @frozen
   @usableFromInline
-  struct Bucket {
+  struct Bucket: ~Copyable {
     @usableFromInline var next: BucketPtr?
     @usableFromInline let capacity: Int
     @usableFromInline var count: Int
