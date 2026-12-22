@@ -4,7 +4,7 @@ A Swift reference for Fenwick Tree.
 
 ## Swift usage
 
-Use Int, UInt, Int32, UInt32, Int64 or UInt64; Int128/UInt128 require platform support. The generic constraints are AdditiveArithmetic and ToUnsignedType. The provided ModInt types also conform. Integer sums wrap at the storage bit width; ModInt storage uses UInt, so do not infer unlimited modular accumulation across UInt overflow. The tree is noncopyable; clone() creates an independent O(n) copy.
+The standard fixed-width integer types and the provided ModInt types conform to `FenwickTreeElement`. Int128 and UInt128 require platform support. Integer sums wrap at the bit width of the element type. ModInt sums and differences use the configured modulus. The tree is noncopyable; clone() creates an independent O(n) copy.
 
 Given an array of length `n`, it processes the following queries in `O(log n)` time.
 
@@ -21,7 +21,7 @@ var fw = FenwickTree<Int>(n)
 
 **Constraints**
 
-- T: AdditiveArithmetic & ToUnsignedType (see Swift notes).
+- T: `FenwickTreeElement` (see Swift notes).
 - `0 ≤ n ≤ 10^8`
 
 **Complexity**
@@ -51,7 +51,7 @@ let total: Int = fw.sum(l, r)
 ```
 
 It returns `a[l] + a[l + 1] + ... + a[r - 1]`.
-If `T` is integer type(`Int32`, `UInt32`, `Int64`, or `UInt64`), it returns the answer in `mod 2^bit`, if overflowed.
+If `T` is an integer type, it returns the answer in `mod 2^bit`, if overflowed.
 
 **Constraints**
 
