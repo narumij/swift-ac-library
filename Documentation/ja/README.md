@@ -24,7 +24,6 @@ Swift版だけで使い方・制約・計算量・使用例を読めるリファ
 
 - [英語DocCの原稿](../../Sources/AtCoder/AtCoder.docc/AtCoder.md)
 - [公開英語DocC](https://narumij.github.io/swift-ac-library/documentation/atcoder/)
-- [版ごとの既知の制限・修正](../../KNOWN_LIMITATIONS.md)
 - [リポジトリREADME](../../README.ja.md)
 
 ## 出典と維持方針

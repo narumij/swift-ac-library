@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MFGraph.reserveCapacity(edgeCounts:)`による頂点ごとの隣接辺ストレージの予約を追加
 - 英語のDocCと日本語のMarkdownガイドを整備し、mainのDocCをGitHub Pagesで公開
 - C++版ACLとの比較ベンチマークとチャートを追加
-- C++版とのランダム比較・整数境界のテストを追加。確認範囲と残る制限事項を`KNOWN_LIMITATIONS.md`に記載
+- C++版とのランダム比較・整数境界のテストを追加
 - ASan・TSan用のCIと`ASAN_TEST`・`TSAN_TEST` traitsを追加（異常終了テストなど、一部は対象外）
 - `Int128`を用いた剰余の境界値試験と、逆元・最大公約数の合同式チェックを有効化
 
