@@ -4,7 +4,7 @@ Fenwick TreeのSwift版リファレンスです。
 
 ## Swift版の使い方
 
-Int・UInt・Int32・UInt32・Int64・UInt64が使えます。Int128/UInt128は対応環境が必要です。型制約はAdditiveArithmeticとToUnsignedTypeで、提供するModInt型も適合します。整数和は格納型のビット幅でラップします。ModIntも内部格納はUIntなので、UIntの桁あふれを超えて常に法に対する正しい累積が得られるとは限りません。非コピー型です。clone()でO(n)の独立した複製を作れます。
+Swift標準の固定幅整数型と、ライブラリが提供するModInt型が `FenwickTreeElement` に適合します。Int128/UInt128は対応環境が必要です。整数の和と差は要素型のビット幅でラップし、ModIntの和と差は設定した法で計算します。非コピー型です。clone()でO(n)の独立した複製を作れます。
 
 長さ $n$ の配列に対し、
 
@@ -23,7 +23,7 @@ var fw = FenwickTree<Int>(n)
 
 **制約**
 
-- TはAdditiveArithmeticとToUnsignedTypeに適合する型（上記参照）。
+- Tは`FenwickTreeElement`に適合する型（上記参照）。
 - $0 \leq n \leq 10^8$
 
 **計算量**
@@ -53,7 +53,7 @@ let total: Int = fw.sum(l, r)
 ```
 
 `a[l] + a[l + 1] + ... + a[r - 1]` を返します。
-`T` が整数型(`int / uint / ll / ull`)の場合、答えがオーバーフローしたならば $\bmod 2^{\mathrm{bit}}$ で等しい値を返します。
+`T` が整数型の場合、答えがオーバーフローしたならば $\bmod 2^{\mathrm{bit}}$ で等しい値を返します。
 
 **制約**
 
